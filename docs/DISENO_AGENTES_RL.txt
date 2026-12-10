@@ -1,0 +1,246 @@
+Diseno de los agentes de RL profundo (PPO / DDPG / TD3)
+==========================================================
+(acordado en la sesion del 2026-09-24, antes de escribir codigo)
+
+DECISIONES YA TOMADAS
+-----------------------
+1) Formulacion: OPCION 2 (nivel de episodio), no ajuste paso a paso.
+   theta (a0, KT o w segun el escenario) se elige UNA VEZ antes de que
+   arranque la simulacion, se mantiene fijo durante todo el horizonte
+   (sim_loop completo, con una realizacion de incertidumbre sorteada al
+   azar), y se observa UN solo retorno escalar al final. Es exactamente el
+   mismo objeto que ya analiza el Teorema MS-UUB del manuscrito
+   (theta(k+1) = Pi_Theta[theta(k) + alpha(k) g(k)]) y que ya implementa
+   rl_train() en rl_gppi_corrected.py -- aqui se reemplaza el gradiente
+   escalar de juguete por un agente de verdad, sin cambiar el protocolo.
+
+   Se descarta (por ahora) la Opcion 1 (el agente reajusta el controlador
+   en cada muestra de la simulacion, como hacia RL_GPPI_Controller_rev3_
+   online.m.txt): esa formulacion no tiene la garantia de estabilidad
+   estatica que da el conjunto admisible, y corresponde a un experimento
+   distinto -adaptacion en linea bajo deriva de planta- que el propio
+   CLAUDE.md del proyecto ya deja anotado como plan B si el RL no le gana
+   a la busqueda exhaustiva en el caso estatico.
+
+2) Implementacion: propia, con numpy. Sin instalar PyTorch ni
+   stable-baselines3. Coherente con el estilo "sin toolbox" de todo el
+   proyecto (auditable, reproducible, sin caja negra), y razonable porque
+   al no haber estado informativo real, los tres algoritmos se simplifican
+   bastante en este caso.
+
+3) Orden de trabajo: PPO primero, sobre el escenario 'stable'. Es el mas
+   simple de los tres (sin buffer de repeticion ni redes objetivo) y
+   'stable' ya tiene baseline (rl_train, busqueda exhaustiva) para comparar
+   de inmediato. DDPG, TD3 y el escenario 'unstable' se agregan despues,
+   reutilizando la misma base.
+
+DONDE VIVE EL CODIGO
+-----------------------
+Archivo nuevo: python_port/rl_deep_agents.py. Importa de
+rl_gppi_corrected.py (design_controller, action_bounds, episode_return,
+monte_carlo, set_seed, write_csv, etc.) sin modificarlo -- el nucleo ya
+verificado contra Octave queda intacto.
+
+REPRESENTACION DE LA POLITICA
+-------------------------------
+El espacio de accion en los tres escenarios es siempre un intervalo
+acotado [lo, hi] (ya lo calcula action_bounds). Para muestrear de forma
+probabilisticamente correcta (necesario porque PPO calcula una razon de
+probabilidades entre politica vieja y nueva):
+
+  raw ~ Normal(mu, std)              -- sin restriccion
+  a = tanh(raw)                      -- en (-1, 1)
+  theta = lo + (a+1)/2 * (hi-lo)     -- remapeado al intervalo admisible
+
+con la correccion de log-probabilidad que ese aplastamiento exige (el
+mismo truco de SAC, Haarnoja et al. 2018). Se prefiere esto al recorte
+simple min(hi,max(lo,.)) que usa rl_train: el recorte simple sesga la
+probabilidad justo en el borde del conjunto admisible y le rompe la razon
+"ratio" a PPO ahi mismo.
+
+mu sale de una red pequena (ver abajo); log_std es un hiperparametro fijo
+con annealing (no se aprende via gradiente), siguiendo la practica comun
+en RL continuo de baja dimension y lo que ya hacia rev3_online.
+
+REDES Y ENTRENAMIENTO
+------------------------
+MLP pequeno (una capa oculta, tanh) con backprop manual y Adam, portado del
+mismo patron de RL_GPPI_Controller_rev3_online.m.txt (net_fwd/net_bwd/
+adam_step) -- no autograd, cero dependencias nuevas.
+
+La entrada de la red es, por ahora, un "estado" casi trivial (una
+constante). Es deliberado: este problema (al ser Opcion 2) no tiene
+contexto real que observar antes de elegir theta. Se deja como red (en vez
+de solo dos parametros libres mu/log_std) para que, si mas adelante se
+quiere condicionar la politica en algo real -por ejemplo una estimacion de
+la incertidumbre actual, que es una de las lineas de trabajo futuro del
+manuscrito-, no haya que rediseñar nada.
+
+Actor: red -> mu (sin activacion en la salida). Critico: red -> V(s),
+estimador del retorno esperado (equivalente a la linea base movil que ya
+usa rl_train, pero como red entrenada por regresion).
+
+Como cada episodio es un solo paso, un "batch" de PPO es simplemente un
+grupo de episodios independientes bajo la misma politica; la ventaja es
+A = r - V(s); las epocas de PPO actualizan el actor con el objetivo
+recortado estandar sobre ese batch. La recompensa se mantiene exactamente
+-log10(1+ISE), igual que episode_return -- sin reabrir la Opcion 1.
+
+Regularizador de mu: un termino de decaimiento L2 pequeno que empuja mu
+hacia 0 (el centro del intervalo admisible tras el aplastamiento), para
+evitar que la politica se quede pegada en el borde por saturacion de tanh.
+Se documenta explicitamente como eso -un regularizador practico-, no como
+"entropia": con log_std fijo, la entropia de una Gaussiana no depende de mu
+y un termino asi no es un bono de entropia real (rev3_online lo llamaba
+"entropy_beta" sin serlo; se evita repetir esa confusion, tal como el
+propio manuscrito ya senala como error a no repetir un caso parecido con un
+termino de recompensa mal llamado "Lyapunov-inspired").
+
+VERIFICACION
+--------------
+1) Selftest propio (mismo espiritu que T1-T12 de rl_gppi_corrected.py):
+   - PPO converge cerca del optimo en una recompensa sintetica determinista
+     y sin ruido (una parabola con maximo conocido dentro de [lo,hi]).
+   - Todas las acciones muestreadas caen dentro de [lo,hi].
+   - La razon ratio=1 cuando la politica no ha cambiado (consistencia del
+     calculo de log-probabilidad).
+2) Comparacion contra los baselines ya existentes: se corre con la misma
+   interfaz que rl_train (mismo scenario, cfg, dist, seed) para que entre
+   directo a la logica de ablation_block, comparable de inmediato contra
+   RL_constrained, RL_box, nominal y busqueda_admisible, usando el mismo
+   presupuesto total de episodios que rl_train (para que la comparacion sea
+   justa) y evaluado con monte_carlo() exactamente igual que los demas
+   metodos. CSV con semilla/checksum, misma convencion que el resto del
+   proyecto.
+
+DDPG Y TD3 (agregado 2026-09-24, sesion siguiente)
+------------------------------------------------------
+Implementados reutilizando el mismo MLP/Adam de PPO: actor determinista
+(salida tanh) + critico(s) Q(s,a), buffer de repeticion. Como cada episodio
+es un solo paso, el termino de bootstrap (1-done)*Q(s',a') de DDPG/TD3
+estandar se anula siempre (done=True de inmediato) -- por eso:
+  - No hay redes objetivo (target networks): no habria nada que esas redes
+    tuvieran que estabilizar, porque el objetivo de regresion del critico
+    es, sin aproximacion, el retorno observado r.
+  - En TD3 se omite el suavizado de la politica objetivo (target policy
+    smoothing): existe para suavizar un objetivo de bootstrap ruidoso, y
+    aqui ese objetivo no existe.
+  - Se conservan (porque siguen aportando algo real): el buffer de
+    repeticion (eficiencia de muestra), los dos criticos de TD3 (el actor
+    sigue a Q1, como en el TD3 original) y la actualizacion retrasada del
+    actor.
+
+Problema encontrado y corregido durante la verificacion: con un solo paso
+de regresion del critico por paso del actor, el critico subajustaba (con
+pocas muestras/pasos no alcanzaba a aprender la curvatura real de la
+recompensa) y llegaba a predecir que el retorno seguia subiendo mas alla
+del optimo real; el actor, persiguiendo esa senal, se iba directo al borde
+del intervalo admisible en el selftest sintetico. La correccion -verificada
+empiricamente antes de tocar el problema real, igual que con log_std_decay
+de PPO- fue entrenar el critico con mas intensidad que el actor
+(critic_steps=8 pasos de regresion por cada actualizacion del actor,
+actor_delay/policy_delay=2, lotes de 64 en vez de 32, tasa de aprendizaje
+del actor mas chica que la del critico). Con eso el selftest pasa 9/9, pero
+DDPG/TD3 siguen convergiendo con menos precision que PPO en el mismo
+presupuesto de episodios (tolerancia de selftest 0.25 vs 0.05-0.08 de PPO,
+con el doble de episodios). Se deja anotado como caracteristica honesta del
+metodo en esta formulacion, no como algo a ocultar: el bucle
+actor-critico determinista es estructuralmente mas fragil que la busqueda
+directa de politica de PPO cuando no hay estructura temporal real que
+explotar.
+
+CAMINO VECTORIAL FILTRADO: escenario 'unstable_filtered' (agregado en
+TRABAJO_ACTUAL, sesion de 2026-10, ver BITACORA.md seccion 9)
+--------------------------------------------------------------------------
+La extension a 'unstable' que este archivo dejaba como trabajo futuro (ver
+mas abajo, linea ya tachada) se hizo, y se fue mas lejos: en vez de la
+accion escalar w de 'unstable' (un controlador inestable por construccion
+para casi todo el conjunto admisible, ver advertencia en
+rl_gppi_corrected.py), el escenario que de verdad usan PPO/DDPG/TD3 para la
+planta inestable es 'unstable_filtered', con accion VECTORIAL de dimension
+3: theta=(wp,w0,w1), los parametros del filtro Youla W(z)=(w1 z+w0)/(z-wp)
+del Theorem thm:youla-filtered del manuscrito.
+
+Esto cambia la interfaz de los tres agentes en un solo lugar:
+hp.action_dim deja de ser 1 y pasa a 3 (lo fija action_bounds() via
+*_train(), automaticamente); mu/accion/ruido dejan de ser escalares y
+pasan a vectores de 3 componentes -- cada optimizador (ppo_optimize,
+ddpg_optimize, td3_optimize) ya tenia la rama `if hp.action_dim>1` prevista
+desde el diseno original (ver REPRESENTACION DE LA POLITICA arriba, que ya
+hablaba de "theta es escalar si hp.action_dim==1, vector si >1"), asi que
+no hizo falta reescribir nada, solo ejercitarla.
+
+Ademas, sobre 'unstable_filtered' el conjunto admisible es NO CONVEXO
+(discreto, pre-verificado punto por punto, no una caja) -- `project_theta`
+hace "snap" al punto verificado mas cercano. Esto resulto ser un target de
+exploracion mucho mas dificil para los tres agentes: en la comparacion de
+10 semillas (seeds10_filtered_results.txt / tab:filtered-restarts del
+manuscrito) necesitaron ~5x el presupuesto de episodios del baseline
+escalar y el mecanismo de reinicios de abajo para igualar su confiabilidad.
+
+REINICIOS ALEATORIOS (best-of-K): train_best_of_restarts()
+--------------------------------------------------------------------------
+Agregado porque, sobre 'unstable_filtered', una corrida de 5 semillas
+mostro que PPO/DDPG/TD3 (pese a usar mecanismos de exploracion no
+relacionados entre si) convergian al MISMO punto exacto por semilla en 4
+de 5 casos -- sintoma de que el "snap" al conjunto admisible no convexo
+convierte la frontera entre zonas buenas/malas en una discontinuidad que
+el gradiente de politica no ve con un presupuesto chico. La solucion
+estandar (Henderson et al. 2018) es correr cada semilla N veces desde
+inicializaciones independientes y quedarse con la de mejor RETORNO DE
+ENTRENAMIENTO (nunca el conjunto de evaluacion held-out, eso seria hacer
+trampa): `train_best_of_restarts(train_fn, scenario, cfg, mode_proj, dist,
+seed, n_restarts, n_eval)` corre train_fn n_restarts veces con semillas
+derivadas (seed*1000+k) y elige la de mayor episode_return promedio sobre
+n_eval evaluaciones bajo la MISMA distribucion de entrenamiento. Devuelve
+ademas `restart_scores` (puntaje de cada reinicio) para poder reportar
+cuantos reinicios hicieron falta.
+
+mu_l2 (regularizador de PPO): investigado, NO es la causa de la
+imprecision de borde en E2
+--------------------------------------------------------------------------
+Este archivo ya documentaba (ver REDES Y ENTRENAMIENTO arriba) el
+regularizador L2 sobre mu sin nombrarlo -- el codigo lo llama `mu_l2`
+(default 1e-3). Pendiente de BITACORA.md §8: PPO converge en E2 a
+theta≈0.165 contra el optimo de busqueda exhaustiva 0.179 (~8% de
+diferencia), y la hipotesis a investigar era si `mu_l2` causaba ese sesgo
+al empujar mu hacia el centro del intervalo, lejos del borde. Verificado
+2026-10-20: barriendo `mu_l2` en {0, 1e-4, 3e-4, 1e-3, 3e-3, 1e-2} (5
+semillas cada uno) la mediana de theta fue IDENTICA (0.1653) en los 6
+casos -- `mu_l2` no tiene ningun efecto medible en el rango probado. Se
+verifico ademas que PPO SI persigue el borde correctamente (su recompensa
+media y mediana crecen monotonamente hasta 0.179, igual que el criterio de
+busqueda exhaustiva) -- el sesgo es real pero lo causa, mas probablemente,
+el presupuesto de entrenamiento (120 episodios) siendo insuficiente para
+que la politica se vuelva lo bastante precisa cerca del borde, no el
+regularizador. No se cambio el valor por defecto: no hay evidencia de que
+otro ayude, y cambiarlo sin motivo habria invalidado todas las tablas que
+ya dependen de el.
+
+HISTORIAL DE ENTRENAMIENTO (hist_reward) Y CURVAS DE APRENDIZAJE
+--------------------------------------------------------------------------
+PPO ya devolvia `res.hist_reward` (recompensa promedio por lote) desde el
+diseno original. Se agrego el mismo campo, aditivo, a `ddpg_optimize()` y
+`td3_optimize()` (recompensa cruda por episodio, sin tocar ningun campo
+existente) para poder graficar mediana+RIQ de entrenamiento de los tres
+agentes sobre E1/E2 (Figure fig:learning-curves del manuscrito,
+`learning_curves_report()` en rl_deep_agents.py).
+
+VERIFICACION (extendida 2026-10-20)
+--------------------------------------------------------------------------
+Al selftest original (S1-S6, solo camino escalar) se agregaron:
+  S7-S9: PPO/DDPG/TD3 convergen cerca de un optimo sintetico VECTORIAL
+  (dimension 3, mismo patron que S1/S4/S6 pero ejercitando la rama
+  hp.action_dim>1 que antes nunca se probaba automaticamente).
+  S10/S10b: train_best_of_restarts elige de verdad el reinicio de mejor
+  puntaje (con un train_fn de juguete determinista sobre una planta sin
+  incertidumbre, para aislar la logica de seleccion de la aleatoriedad de
+  un agente real) y restart_scores tiene un puntaje por reinicio.
+14/14 verificaciones pasan.
+
+EXTENSION FUTURA (no hecha todavia)
+--------------------------------------
+- ~~Extender al escenario 'unstable' (accion = w) con la misma
+  infraestructura.~~ Hecho y superado: ver "CAMINO VECTORIAL FILTRADO"
+  arriba -- se extendio directo a 'unstable_filtered' (accion vectorial),
+  mas alla de lo que esta linea pedia originalmente.

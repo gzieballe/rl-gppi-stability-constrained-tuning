@@ -1,0 +1,35 @@
+\begin{table*}[t]
+\centering
+\caption{Evaluation on fixed plant sets (300 plants each). Stab.: stable plants (\%); ISE, P90 and CE
+on in-bound plants (medians, unstable = $\infty$); Str.: stability on stress plants (\%). RL: median over 10
+seeds. Bold: lowest median ISE among methods stable on all in-bound plants.}
+\label{tab:main}
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}l ccccc ccccc ccccc@{}}
+\toprule
+& \multicolumn{5}{c}{E1: flame, bound without delay} & \multicolumn{5}{c}{E2: flame, bound with delay}
+& \multicolumn{5}{c}{Pressure (unstable)}\\
+\cmidrule(lr){2-6}\cmidrule(lr){7-11}\cmidrule(l){12-16}
+Method & Stab. & ISE & P90 & CE & Str. & Stab. & ISE & P90 & CE & Str. & Stab. & ISE & P90 & CE & Str.\\
+\midrule
+\multicolumn{16}{@{}l}{\emph{RL, constrained ($\Theta$)}}\\
+Scalar PG & 100 & 7.1 & 7.3 & 139 & 24.3 & 100 & 8.3 & 10.5 & 138 & 100 & 100 & 45.4 & 92.2 & 27.4 & 86.3\\
+PPO & 100 & 7.1 & 7.3 & 140 & 24.3 & 100 & 8.6 & 10.7 & 138 & 100 & 100 & 46.1 & 94.1 & 27.4 & 92.7\\
+DDPG & 100 & 7.2 & 7.6 & 139 & 70.7 & 100 & 9.4 & 11.3 & 137 & 100 & 100 & 45.7 & 93.0 & 27.4 & 92.3\\
+TD3 & 100 & 7.3 & 7.6 & 139 & 72.3 & 100 & 9.4 & 11.3 & 137 & 100 & 100 & 45.6 & 92.7 & 27.3 & 91\\
+\midrule
+\multicolumn{16}{@{}l}{\emph{RL, box (ablation)}}\\
+Scalar PG & 100 & \textbf{7.1} & 7.3 & 140 & 24.3 & 100$^\dagger$ & 8.6 & 10.7 & 138 & 100$^\dagger$ & 98.8 & 193 & 2757 & 33.3 & 37.7\\
+PPO & 100 & 7.1 & 7.3 & 140 & 24.3 & 100$^\dagger$ & 7.9 & 10.4 & 138 & 100$^\dagger$ & 89.8 & 561 & -- & 32.2 & 34.8\\
+DDPG & 100$^\dagger$ & 7.5 & 7.9 & 139 & 44 & 55.5 & -- & -- & -- & 54.5 & 95.5 & 1484 & 12993 & 50.2 & 36.8\\
+TD3 & 100$^\dagger$ & 7.5 & 7.9 & 139 & 25.3 & 45.5 & -- & -- & -- & 44.8 & 88.8 & 498 & -- & 34.0 & 34.8\\
+\midrule
+\multicolumn{16}{@{}l}{\emph{Benchmarks}}\\
+PI & 100 & 10.9 & 11.9 & 137 & 100 & 100 & 11.0 & 13.1 & 137 & 100 & 100 & 37.2 & 83.1 & 23.0 & 99.7\\
+MPC & 100 & 8.1 & 8.5 & 139 & 100 & 100 & \textbf{8.1} & 10.4 & 138 & 100 & 99.3 & 15.5 & 26.7 & 19.1 & 99.3\\
+Adaptive (STR) & 100 & 16.0 & 17.2 & 135 & 100 & 100 & 16.3 & 18.0 & 135 & 100 & 100 & \textbf{11.1} & 12.4 & 19.8 & 100\\
+VRFT & 100 & 11.2 & 11.2 & 135 & 100 & 100 & 11.2 & 20.4 & 132 & 100 & 0 & -- & -- & -- & 0\\
+\bottomrule
+\end{tabular}
+\end{table*}

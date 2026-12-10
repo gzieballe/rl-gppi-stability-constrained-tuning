@@ -1,0 +1,563 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\normi}[1]{\|#1\|_\infty}
+\newcommand{\Hinf}{\mathcal{H}_\infty}
+
+\begin{document}
+
+\title{Stability-Constrained Reinforcement Learning\\for Tuning Dead-Time Controllers:\\
+A Benchmark Against Classical and Data-Driven Methods}
+
+\author{\IEEEauthorblockN{Guillermo Zieballe Jarpa}
+\IEEEauthorblockA{Doctorado en Inteligencia Artificial\\
+Universidad de Concepci\'on, Concepci\'on, Chile}
+\and
+\IEEEauthorblockN{Hugo O. Garc\'es (advisor)}
+\IEEEauthorblockA{Depto.\ de Ingenier\'ia Inform\'atica y Cs.\ de la Computaci\'on\\
+Universidad de Concepci\'on, Concepci\'on, Chile}}
+
+\maketitle
+
+\begin{abstract}
+Reinforcement learning (RL) agents that tune feedback controllers explore by
+trying candidate controllers, and some of those candidates destabilize the
+loop. We restrict the agent to an admissible set $\Theta$ of controller
+parameters derived from a frequency-wise small-gain robust-stability condition, explicit in the
+size of the plant uncertainty, for first-order plants with long dead time. We
+test the idea on two loops of an industrial boiler (a stable flame-temperature
+loop and an unstable drum-pressure loop) with four RL agents (a projected scalar
+policy gradient, PPO, DDPG and TD3), against an unconstrained ablation and
+four benchmarks (PI, offset-free MPC, an adaptive self-tuning regulator and
+virtual reference feedback tuning), all evaluated on the same fixed sets of
+uncertain plants. Constrained training produced no destabilizing controller in
+21\,573 in-bound training episodes, against 24--45\% for the unconstrained
+agents in the two harder scenarios. In the flame loop the constrained agents
+beat every benchmark when delay uncertainty is left out of the bound, and stay
+2.7\% behind MPC, with the same robustness, when it is included through a
+frequency-dependent bound that preserves integral action. In the unstable
+pressure loop the small-gain condition cannot guarantee any controller under
+the declared uncertainty, and there the constrained agents, stable in practice,
+trail MPC and the adaptive regulator.
+\end{abstract}
+
+\begin{IEEEkeywords}
+safe reinforcement learning, robust control, time-delay systems, controller
+tuning, Youla parameterization, benchmark
+\end{IEEEkeywords}
+
+%==============================================================================
+\section{Introduction}
+%==============================================================================
+The process industry runs on thousands of regulatory control loops. In a survey
+of more than 11\,000 of them in refining, chemicals, and pulp and paper, 97\% used
+a PID law, yet only one third performed acceptably and almost 30\% were operated
+in manual~\cite{Desborough2002}. Much of the problem lies in tuning, which remains
+largely manual and becomes harder when the process has dead time, a common
+situation because material, energy and information take time to travel through
+pipes, equipment and measurement systems~\cite{NormeyRico2007}. For loops with
+long dead time, including unstable plants, generalized predictive PI (GPPI)
+controllers perform well when properly tuned~\cite{RojasSbarbaro2023,CoDIT2025},
+so automating their tuning has direct practical value.
+
+Model-free reinforcement learning (RL) is an attractive way to automate that
+tuning, because the agent learns from closed-loop experience instead of from a
+plant model~\cite{Nian2020,Garces2026}. Its weak point is exploration, since
+learning means trying controllers, and because the reward only measures the
+tracking error, some of the controllers tried destabilize the loop, which on a
+real plant amounts to an unsafe experiment. Safe RL addresses this risk by
+incorporating safety into the objective function or by modifying exploration
+with external knowledge~\cite{Garcia2015}. In controller tuning, this second
+route covers a wide variety of solutions. A common approach in RL-based PID
+tuning projects the gains onto fixed bounds~\cite{Garces2026}, which keeps them
+in a reasonable range but does not ensure that the loop is stable. On the other
+hand, there are approaches with formal guarantees, such as learned Lyapunov
+certificates~\cite{Berkenkamp2017}, stability certificates obtained by
+semidefinite programming that hold during exploration~\cite{JinLavaei2020},
+architectures that are stable by construction~\cite{Revay2023},
+shields~\cite{Alshiekh2018}, projection onto a safe
+set~\cite{GrosZanonBemporad2020}, and parameterizations of all stabilizing
+controllers~\cite{Lawrence2024}. For tuning loops with dead time, all these
+approaches leave two research opportunities:
+\begin{itemize}
+\item[(i)] their guarantees are nominal or rely on a model of the nonlinearity,
+and they do not make explicit the margin against the possible sources of
+uncertainty of a real plant;
+\item[(ii)] they are rarely compared with the methods a process engineer would
+use, such as PID, MPC or adaptive control, so it is unknown how much performance
+is sacrificed in exchange for the guarantee.
+\end{itemize}
+
+This work addresses both opportunities. It restricts exploration to an
+admissible set $\Theta$ of controller parameters, derived from the small-gain
+condition of robust control theory~\cite{Zames1966}, so that every action of the
+agent is stabilizing for every plant whose deviations, whatever their source,
+lie within a declared uncertainty bound~\cite{Goodwin2001}. We call these plants
+\emph{in-bound} plants, and we call \emph{stress} plants those that may fall
+outside the bound, including delay mismatches it does not cover, which we use to
+probe the limits of the guarantee. The objective is (i) to derive $\Theta$
+explicitly for a stable and an unstable loop of an industrial boiler, with and
+without delay uncertainty in the bound; (ii) to measure its effect through a
+controlled ablation in which the same four agents (a scalar policy gradient, PPO,
+DDPG and TD3) explore either restricted to $\Theta$ or within a fixed box; and
+(iii) to compare both approaches with four established methods under a common
+protocol, selecting the best one per scenario with an explicit criterion. As an
+additional result, we show that the cost of the guarantee depends on how tight
+the bound is. A frequency-independent bound that includes the delay excludes
+integral action, whereas its frequency-wise version preserves it. In the
+unstable loop, in contrast, the small-gain condition cannot provide a guarantee
+under the uncertainty considered.
+
+The hypotheses that guide the evaluation are:
+\begin{itemize}
+\item[H1] (safe exploration) During training, constrained agents never
+destabilize an in-bound plant, whereas box agents do so in a measurable fraction
+of episodes. This is expected by construction, but it must be verified
+empirically during training.
+\item[H2] (performance) On in-bound plants, the best constrained agent is stable
+on 100\% of them and its median ISE is not higher than that of the best
+benchmark, in both loops. It measures the price of the guarantee.
+\item[H3] (robustness) On stress plants, the stability rate of the constrained
+agents is at least that of the benchmarks. It tests the guarantee beyond the
+bound.
+\end{itemize}
+
+%==============================================================================
+\section{Background}
+%==============================================================================
+\subsection{Plant and GPPI controller}
+We consider discrete-time first-order plants with dead time,
+$G_o(z)=K_oz^{-N_o}/(z-\rho_o)$, with gain $K_o$, pole $\rho_o$ and a delay of
+$N_o$ samples. The open-loop plant is stable if $|\rho_o|<1$ and unstable if
+$|\rho_o|>1$. The GPPI controller~\cite{RojasSbarbaro2023} keeps the PI
+structure, which operators understand and can retune by hand, and adds a
+predictive block that compensates the delay. Its transfer function is
+\begin{equation}
+C(z)=\frac{K_c(z-z_c)\,z^{N_c}}{z^{N_c}(z-z_c)-(1-z_c)\sum_j\alpha_jz^j},
+\label{eq:gppi}
+\end{equation}
+with $\sum_j\alpha_j=1$ and $|z_c|<1$, and it reduces to a PI when $N_c=0$. Instead of choosing $K_c$, $z_c$ and the
+$\alpha_j$ directly, the design fixes the nominal complementary sensitivity
+$T_o$, the closed-loop transfer function from reference to output, and obtains
+the controller as $C=T_o/((1-T_o)G_o)$~\cite{CoDIT2025}. The controller is thus
+determined by a few parameters $\theta$ that define $T_o$, and these are the
+parameters tuned by the agent. In the two flame-loop scenarios, with and without
+delay in the bound, this procedure yields exactly a GPPI. In the pressure loop
+the same idea of fixing $T_o$ is applied with a parameterization that no longer
+has the GPPI form, described in Section~\ref{sec:method}. What follows hinges on
+the fact that the loop tracks a step without steady-state error and rejects
+constant disturbances, which we call integral action, if and only if $T_o(1)=1$.
+
+\subsection{Robust stability by small gain}
+The true plant differs from the nominal one. We model the difference as a
+multiplicative uncertainty, $G=G_o(1+\Delta G)$, where $\Delta G$ gathers the
+gain, pole and delay deviations $\delta_K$, $\delta_\rho$ and $\delta_N$, and
+the perturbed plant keeps the number of unstable poles of the nominal one. If
+the controller stabilizes the nominal plant, the small-gain
+theorem~\cite{Zames1966} guarantees that it also stabilizes every perturbed
+plant whose error satisfies $|\Delta G(e^{j\omega})|\le W(\omega)$ at each
+frequency, provided that
+\begin{equation}
+|T_o(e^{j\omega})|\,W(\omega)\le1\quad\forall\,\omega\in[0,\pi],
+\label{eq:sg}
+\end{equation}
+and when this is required for every error bounded by $W$ the condition is also
+necessary~\cite[Sec.~5.9.2]{Goodwin2001}. The most common form replaces
+$W(\omega)$ by its maximum $\gamma$ and requires $\normi{T_o}\le1/\gamma$, which
+is simpler but more conservative, because it treats every frequency as the
+worst one. We use the frequency-wise version. $W(\omega)$ is built from the
+maximum deviation of each parameter, taken as three standard deviations by
+design choice. Writing the perturbed plant as the product of a gain, a pole and
+a delay factor gives
+\begin{equation}
+W(\omega)=(1+a)(1+b(\omega))\,c(\omega)+a+b(\omega)+a\,b(\omega),
+\label{eq:W}
+\end{equation}
+where $a=3\sigma_K/K_o$ is the relative gain error,
+$b(\omega)=3\sigma_\rho/\mathrm{dist}(e^{j\omega},[\rho_o-3\sigma_\rho,\rho_o+3\sigma_\rho])$
+the relative error due to the pole, and
+$c(\omega)=\max_{1\le\Delta N\le\Delta N_{\max}}|e^{-j\omega\Delta N}-1|$ the one
+due to the delay, which is zero when delay is not included in the bound.
+
+The condition has three consequences used below. First, it turns robust
+stability into an explicit constraint on the parameters $\theta$ that define
+$T_o$, which is what allows building the admissible set $\Theta$. Second, since
+integral action requires $T_o(1)=1$, it is compatible with the condition only if
+$W(0)\le1$. The delay error vanishes at $\omega=0$, because a different delay
+does not change the final value of the response, so the frequency-wise version
+admits controllers with integral action even when the bound includes the delay,
+whereas the constant-$\gamma$ version excludes them whenever $\gamma>1$. Third,
+every controller that stabilizes a plant with a pole $\rho_o$ outside the unit
+circle imposes $T_o(\rho_o)=1$, and this interpolation sets a minimum for the
+maximum of $|T_oW|$ that no linear controller can
+lower~\cite{SkogestadPostlethwaite2005}. If that minimum exceeds one, the
+small-gain condition cannot guarantee robust stability with any controller. We
+return to this limit in the pressure loop.
+
+\subsection{Learning agents and reward}
+The agent tunes the controller episodically. In each episode it proposes
+$\theta$, the controller is built, the loop response to a reference step is
+simulated with a plant drawn from the uncertainty distribution, and the agent
+receives the reward $r=-\log_{10}(1+\mathrm{ISE})$, where ISE is the sum of
+squared tracking errors. The logarithm compresses the range of ISE, which spans
+several orders of magnitude across controllers, and the reward contains no
+stability term, so any guarantee must come from constraining the actions. We
+use four agents of increasing complexity. The first is a projected scalar policy
+gradient with a baseline, of Robbins--Monro type (``Scalar PG''), which serves as
+a simple reference. The other three are deep actor-critic algorithms common in
+continuous control. PPO~\cite{Schulman2017} optimizes a stochastic Gaussian
+policy and limits the change between successive updates,
+DDPG~\cite{Lillicrap2016} learns a deterministic policy with external
+exploration noise, and TD3~\cite{Fujimoto2018} corrects the value
+overestimation of DDPG with two critics and delayed policy updates.
+
+%==============================================================================
+\section{Method}\label{sec:method}
+%==============================================================================
+\subsection{Admissible sets for the three scenarios}
+\emph{E1 (flame loop, bound without delay).} We use
+$T_o=(1+a_0)/(z^{N_o}(z+a_0))$, which satisfies $T_o(1)=1$ and therefore yields
+a GPPI with integral action and a single parameter $\theta=a_0$. The admissible
+set collects the $a_0\in[-0.9,0.9]$ that satisfy~\eqref{eq:sg}. Since the
+maximum of $|T_oW|$ grows with $a_0$ (verified numerically), $\Theta$ is an
+interval $a_0\le a_0^{\max}$ whose edge is found by bisection on a frequency
+grid. Without the delay term in $W$, $a_0^{\max}=0.444$.
+
+\emph{E2 (flame loop, bound with delay).} The GPPI design is the same as in E1,
+now with $|\delta_N|\le2$ included in $W$. The delay raises the maximum of $W$
+to 3.17, so the constant-$\gamma$ version would admit no controller with
+integral action. Because the delay error vanishes at low frequency,
+$W(0)=0.94<1$ and the frequency-wise version does leave an admissible set, with
+$a_0^{\max}=-0.714$. To tolerate two samples of delay error, the controller must
+be slower than in E1.
+
+\emph{Pressure loop (unstable, $\rho_o>1$).} Internal stability imposes
+$T_o(\rho_o)=1$, and the smallest achievable norm is
+$\normi{T_o}=|\rho_o|^{N_o+1}=1.28$. We parameterize
+$T_o=z^{-(N_o+1)}\big(\rho_o^{N_o+1}+B(z)F(z)\big)$ with the Blaschke factor
+$B(z)=(z-\rho_o)/(1-\rho_oz)$, so that interpolation holds for every stable
+$F$, and use a first-order filter $F=(w_1z+w_0)/(z-w_p)$ so that the controller
+itself is stable. This controller does not have the GPPI form and does not
+impose $T_o(1)=1$. $\Theta$ was built at an early stage of the work with the
+constant-$\gamma$ version. It contains the 907 points $(w_p,w_0,w_1)$ of a dense
+grid with a stable controller and $\normi{T_o}\le1/\gamma$, and the agent's
+action is projected onto the nearest point. When we revisited the bound
+frequency by frequency, we found that this $\gamma$ underestimated the effect of
+the unstable pole and, more importantly, that the interpolation
+$T_o(\rho_o)=1$ raises the minimum achievable maximum of $|T_oW|$ to 1.11,
+computed with the outer factor of $W$. No linear controller satisfies
+\eqref{eq:sg} in this loop, so here $\Theta$ is a set of candidates without a
+formal guarantee, whose stability we assess empirically. For the same reason,
+delay uncertainty cannot be included in the bound.
+
+Table~\ref{tab:scen} collects the numbers. The \emph{box} ablation lets the same
+agents search a wide fixed range with no stability guarantee.
+
+\begin{table}[t]
+\centering
+\caption{Scenarios, uncertainty bound and admissible sets.}
+\label{tab:scen}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lccc@{}}
+\toprule
+& E1 (flame) & E2 (flame) & Pressure \\
+\midrule
+$T_s$; $(K_o,\rho_o,N_o)$ & 1\,s; $(0.146, 0.951, 6)$ & same & 5\,s; $(1, 1.05, 4)$\\
+$(\sigma_K,\sigma_\rho,\sigma_N)$ & $(12.5\%K_o, 0.0048, 1.5)$ & same & $(0.175, 0.005, 1)$\\
+Delay in bound & no & yes ($|\delta_N|\le2$) & no (impossible)\\
+Bound & $\max W=0.94$ & $W(0)=0.94$, $\max W=3.17$ & $\gamma=0.76$ (underestimated)\\
+$\theta$ & $a_0$ & $a_0$ & $(w_p,w_0,w_1)$\\
+$\Theta$ & $a_0\le0.444$ & $a_0\le-0.714$ & 907 points (no guarantee)\\
+Box & $[-0.9,0.9]$ & $[-0.9,0.9]$ & $[-0.98,0.98]\times[-3,3]^2$\\
+Integral action & yes & yes & no\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Learning architecture}
+Fig.~\ref{fig:arch} shows the loop. The action proposed by the agent is
+projected onto $\Theta$, or clipped to the box, before the controller is built,
+and each episode simulates 400 samples of the step response. Each agent is run
+with 10 seeds, with 120 episodes per run in E1 and E2 and the best of 3 restarts
+in the pressure loop. Stability is supplied by $\Theta$, not by the reward.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[>=Stealth, font=\scriptsize,
+  blk/.style={draw, thick, rounded corners=2pt, align=center, minimum height=7mm, inner sep=2pt},
+  ]
+\node[blk, fill=orange!12] (unc) {Uncertainty\\bound $W(\omega)$};
+\node[blk, fill=orange!12, right=5mm of unc] (theta) {Admissible set\\$\Theta=\{\theta:|T_o|W\le1\}$};
+\node[blk, fill=blue!8, below=6mm of unc] (agent) {RL agent\\(Scalar PG, PPO,\\DDPG, TD3)};
+\node[blk, fill=orange!12, right=5mm of agent] (proj) {Projection\\$\Pi_\Theta$};
+\node[blk, fill=gray!10, right=12mm of proj] (ctrl) {$C(\theta)$};
+\node[blk, fill=gray!10, below=6mm of ctrl] (plant) {$G_o(1+\Delta G)$};
+\node[blk, fill=blue!8, left=5mm of plant, xshift=-5mm] (rew) {Reward\\$-\log_{10}(1+\mathrm{ISE})$};
+\draw[->, thick] (unc) -- (theta);
+\draw[->, thick] (theta) -- (proj);
+\draw[->, thick] (agent) -- node[above]{$\theta$} (proj);
+\draw[->, thick] (proj) -- node[below]{$\Pi_\Theta\theta$} (ctrl);
+\draw[->, thick] (ctrl) -- node[right]{$u$} (plant);
+\draw[->, thick] (plant) -- node[above]{$y$} (rew);
+\draw[->, thick] (rew) -| (agent);
+\node[draw, dashed, rounded corners, fit=(ctrl)(plant), inner sep=2pt,
+      label={[font=\scriptsize]right:episode}] {};
+\end{tikzpicture}
+\caption{Stability-constrained tuning. The bound $W(\omega)$ defines $\Theta$
+offline, and every action of the agent is projected onto $\Theta$ before the
+controller is built. In the flame loop every controller tried is therefore
+robustly stabilizing for all in-bound plants.}
+\label{fig:arch}
+\end{figure}
+
+%==============================================================================
+\section{Benchmark Controllers}
+%==============================================================================
+All benchmarks are designed on the nominal model, with a common aggressiveness
+rule. Methods with a closed-loop speed parameter use $\tau_c=\theta$ (the SIMC
+recommendation~\cite{Skogestad2003}, $\theta=N_o+0.5$ samples), and the others
+use the fastest tuning whose nominal sensitivity peak $M_s$ does not exceed 1.7
+in the flame loop and 2.0 in the pressure loop (no MPC tuning reached 1.7
+there).
+
+\emph{PI.} Flame: SIMC on the continuous first-order-plus-dead-time equivalent
+($K_c=0.513$, $\tau_I=20$\,s, $M_s=1.61$). Pressure: maximum integral gain subject
+to $M_s\le2$~\cite{AstromHagglund2006} ($K_c=0.104$, $K_i=0.00155$).
+A PI rather than a PID is used on purpose. For a first-order-plus-dead-time
+model the SIMC rules yield a PI, and derivative action is prescribed only when
+the model has a second dominant lag~\cite{Skogestad2003}, which neither loop
+has. Without it, a derivative term mainly amplifies measurement noise and adds
+a tuning parameter~\cite{AstromHagglund2006}. A PI also matches the controller
+tuned by the agent, which in the flame loop is a GPPI, that is, a PI with a
+predictive block, so the comparison is between controllers of the same
+complexity. In the pressure loop a derivative term could add phase lead against
+the unstable pole, but this does not affect the conclusions, since the adaptive
+benchmark already outperforms the RL agents there.
+
+\emph{MPC.} Unconstrained, prediction horizon 40, control horizon 5, delay-augmented
+state, constant output disturbance estimated by a steady-state Kalman filter
+for offset-free tracking~\cite{Pannocchia2003}. The input-move weight $\lambda$ is
+the smallest on a log grid that meets the $M_s$ target ($\lambda=7.2$ flame,
+$2360$ pressure).
+
+\emph{Adaptive.} Indirect self-tuning regulator~\cite{AstromWittenmark1995}, with
+recursive least squares on $(\rho,K)$ with known nominal delay (forgetting factor
+0.995), initialized at the nominal model, and RST pole placement with integral
+action and dominant pole $e^{-1/\tau_c}$.
+
+\emph{VRFT.} PI tuned by least squares from one experiment on each evaluated
+plant~\cite{Campi2002} (open-loop PRBS in the flame loop, closed-loop with the
+nominal PI in the pressure loop), with reference model of time constant $\tau_c$
+and nominal delay, and the standard prefilter $M(1-M)$.
+
+The methods differ in the information they use, and we declare it. RL uses a
+simulator with the uncertainty distribution plus the bound $W$, PI and MPC
+use only the nominal model, the adaptive regulator uses the nominal model as a
+prior and then the data of the true plant online, and VRFT uses data from the
+true plant.
+
+%==============================================================================
+\section{Experimental Protocol}
+%==============================================================================
+\emph{Plant sets.} For each scenario we draw fixed sets of $M=300$ plants and
+store them, so that every method is evaluated on the same plants. In-bound sets
+truncate $\delta_K,\delta_\rho$ at $3\sigma$ and include delay deviations only
+where the bound covers them (E2, $|\delta_N|\le2$). Stress sets use untruncated
+Gaussians and delay mismatch in every scenario ($|\delta_N|\le2$ flame, $\le1$
+pressure), and E1 and E2 share the flame stress set. No actuator saturation is
+used anywhere, including training, because the guarantee is linear.
+
+\emph{Stability.} A loop is counted stable if its step response over 4000
+samples stays finite and bounded and its increments decay. For LTI loops this
+criterion agreed with the closed-loop poles on every plant checked.
+
+\emph{KPIs.} Over the first 400 samples of a unit step, with $e_k=r_k-y_k$,
+\begin{equation}
+\mathrm{ISE}=\sum_k e_k^2,\quad \mathrm{IAE}=\sum_k|e_k|,\quad
+\mathrm{CE}=\sum_k|u_k|.
+\end{equation}
+For each method we report the median of each KPI over \emph{all} plants of the
+set, counting unstable plants as infinite cost (``--'' when the median is
+infinite), and the 90th percentile of ISE (P90) as a tail indicator. For RL we
+report the median over the 10 seeds, and $^\dagger$ marks a median that hides
+unstable seeds. H1 is measured on the training logs as the fraction of
+episodes with an in-bound plant in which the controller tried was not
+internally stable.
+
+\emph{Statistical tests.} Rates of unstable episodes and plants are compared
+between constrained and box agents with Fisher's exact test, which is valid with
+zero counts, and reported with 95\% Clopper--Pearson intervals. ISE is compared
+plant by plant with the Wilcoxon signed-rank test, without assuming normality,
+with a Bonferroni correction for the number of comparisons.
+
+%==============================================================================
+\section{Results}
+%==============================================================================
+\subsection{Safe exploration (H1)}
+Fig.~\ref{fig:h1} shows the outcome. Over 21\,573 training episodes with
+in-bound plants, no constrained agent ever produced an unstable loop, in any
+scenario, which bounds the true rate of unstable episodes below 0.02\% with 95\%
+confidence. The box agents did so in 5\,311 of those episodes (24.6\%, Fisher
+$p<10^{-300}$), with 0--5\% in E1, where the box and $\Theta$ largely overlap,
+and 25--42\% (E2) and 24--45\% (pressure) in the two scenarios where they do
+not. H1 holds in all three scenarios, although in the pressure loop it is an
+empirical result, because $\Theta$ has no formal guarantee there.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figs/fig_h1_entrenamiento.pdf}
+\caption{Training episodes with an in-bound plant in which the controller tried
+destabilized the loop. Constrained agents: 0 in every case.}
+\label{fig:h1}
+\end{figure}
+
+\input{tabla_resultados.tex}
+
+\subsection{Performance and robustness (H2, H3)}
+Table~\ref{tab:main} gives the evaluation.
+
+\emph{E1.} All constrained agents are stable on every in-bound plant, with median
+ISE 7.1--7.3, below every benchmark (MPC 8.1, PI 10.9, VRFT 11.2, adaptive
+16.0), and the best of them beats MPC on all 300 plants. H2 holds. On stress
+plants, however, Scalar PG and PPO are stable on only 24\% of them and DDPG and
+TD3 on 71--72\%, while all four benchmarks are stable on every plant, so H3
+fails. The bound of E1 says nothing about delay, and the agents exploit that by
+choosing fast controllers, with $a_0$ close to zero, that do not tolerate a
+delay error.
+
+\emph{E2.} Including the delay in the bound restores robustness. All
+constrained agents are stable on 100\% of in-bound and stress plants, as are
+the benchmarks, and H3 holds. The best constrained agent (Scalar PG, ISE 8.3,
+P90 10.5) is better than PI, VRFT and the adaptive regulator and 2.7\% behind
+MPC (ISE 8.1, P90 10.4). Under the declared criterion H2 fails. The gap is small
+but systematic, since MPC is better
+on 229 of the 300 plants (Wilcoxon, $p<10^{-22}$). The deep agents converge to
+more conservative controllers than the scalar one (median $a_0$ from $-0.77$ to
+$-0.83$ against $-0.74$, ISE 8.6--9.4). Without the constraint, DDPG and TD3
+are stable on only 45--55\% of the plants.
+
+\emph{Pressure.} Constrained agents are stable on every in-bound plant, here
+without a guarantee. MPC fails on 2 of them and VRFT on all, because it returns
+a negative integral gain even on the nominal plant. The constrained median ISE,
+about 45, is four times that of the adaptive regulator (11.1) and three times
+that of MPC, so H2 fails. On stress plants the constrained agents keep
+86--93\% stability against 35--38\% for the box agents, but PI, MPC and the
+adaptive regulator stay above 99\%, so H3 fails.
+
+\emph{Best method.} With the criterion stability $\rightarrow$ ISE
+$\rightarrow$ CE, the selected methods are an RL agent in E1 (box Scalar PG,
+tied with constrained PPO at ISE 7.05), MPC in E2 and the adaptive regulator in
+the pressure loop.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figs/fig_dinamica.pdf}
+\caption{Dynamic simulation with the same event sequence for every controller,
+with a reference step at $k=0$, an input load disturbance at $k=100$, a plant
+change within the bound at $k=200$ ($K$ and $\rho$ at $+2\sigma$, and in E2 also
+$+1$ sample of delay), a reference change at $k=300$, and small measurement
+noise. RL controllers are the best constrained and best box agent of
+Table~\ref{tab:main}. VRFT diverges in the pressure loop.}
+\label{fig:dyn}
+\end{figure*}
+
+\subsection{Dynamic simulation}
+Fig.~\ref{fig:dyn} applies the same event sequence to every controller. In the
+two flame scenarios all of them, the RL agents included, reject the load
+disturbance and the plant change and return to the reference, because all of
+them integrate. In this sequence the constrained agent obtains an ISE of 9.3 in
+E1 and 11.3 in E2, against 11.3 and 11.8 for MPC. In the pressure loop, on the
+other hand, the RL controllers do not return to the reference after the
+disturbance, because the parameterization does not impose $T_o(1)=1$, whereas
+PI, MPC and the adaptive regulator, which integrate, do.
+
+%==============================================================================
+\section{Discussion}
+%==============================================================================
+\emph{What the guarantee buys.} H1 is the claim the method is built for, and it
+holds without exception, since projection onto $\Theta$ turns safe exploration
+from something hoped for into a property of the action space. The ablation
+shows that the risk is real, because an unconstrained agent tries a
+destabilizing controller in one out of four to two out of five episodes in E2
+and in the pressure loop. On a real plant those would be unstable experiments.
+The benchmarks avoid this risk in different ways and pay for it differently.
+MPC and PI rely on margins at the nominal plant (MPC fails on 2 in-bound
+pressure plants), the adaptive regulator needs online excitation of the true
+plant, and VRFT needs an experiment on it and has no stability guarantee, which
+is what makes it fail on the unstable loop~\cite{Campi2002}. In the pressure
+loop the safety we observe is empirical.
+
+\emph{The guarantee covers only what the bound includes.} E1 and E2 differ only in
+whether delay uncertainty is inside the bound. Without it, the agents converge to
+fast controllers that are optimal on in-bound plants and fragile to a delay
+error. With it, robustness matches the benchmarks. A guarantee does not make a
+controller robust in general, it makes it robust \emph{to the uncertainty
+declared}, and an optimizing agent will exploit any uncertainty left out.
+
+\emph{The cost of the guarantee depends on the bound.} The first version of E2
+used the constant-$\gamma$ bound, which exceeds one once the delay is included
+and therefore excludes any integral action. It forced a two-degree-of-freedom
+design without an integrator, with a prefilter that corrected the static gain
+only for the nominal plant, and that design trailed MPC by 25\% and left a
+steady-state error after disturbances. This incompatibility led us to replace
+the bound by its frequency-wise version, which recognizes that the delay error
+is small at low frequency, since $|e^{-j\omega\Delta N}-1|=2|\sin(\omega\Delta
+N/2)|$. With it, the GPPI with integral action becomes admissible, the gap with
+MPC falls to 2.7\% and robustness is preserved. The cost of the guarantee thus
+depends less on the agent than on how tight the bound is. The same calculation
+showed that in the unstable loop the interpolation $T_o(\rho_o)=1$ leaves the
+minimum achievable maximum of $|T_oW|$ at 1.11, so the small-gain condition
+cannot guarantee any controller there, and the stability observed in the
+pressure loop is an empirical result. In that loop the performance gap also has
+a direct cause, because the parameterization does not impose $T_o(1)=1$ and its
+controllers do not integrate.
+
+\emph{Contrast with existing solutions.} Youla-based RL~\cite{Lawrence2024}
+guarantees nominal stability for every parameter, and our $\Theta$ adds an
+explicit robustness margin, which is what yields H1 on uncertain plants.
+Compared with projection onto a generic safe set~\cite{GrosZanonBemporad2020},
+our set is obtained by a one-dimensional search (E1, E2) or computed offline
+once (pressure), so projection is cheap. The benchmark shows the price, since a
+well-tuned MPC or adaptive regulator outperforms the constrained agents in the
+pressure loop, where the admissible controllers do not integrate, consistent
+with the general cost of robustness guarantees based on unstructured
+uncertainty~\cite{SkogestadPostlethwaite2005}.
+
+\emph{Limitations.} The analysis is linear and without actuator saturation, the
+simulations use single loops with first-order models, and the three-sigma bound
+is a design choice. In the pressure loop $\Theta$ has no formal guarantee and
+delay uncertainty is not included in the bound. The deep agents converge to
+more conservative and less consistent controllers than the scalar baseline.
+
+%==============================================================================
+\section{Conclusions}
+%==============================================================================
+Restricting an RL tuner to an admissible set derived from a robust-stability
+condition makes exploration safe on every in-bound plant (H1 holds in all
+scenarios). In the flame loop, performance depends on how tight the bound is.
+With delay left out of the bound, the constrained agents beat every benchmark
+(H2 holds) but do not tolerate delay errors (H3 fails). With delay included
+through a frequency-dependent bound, they keep integral action, are as robust as
+the benchmarks (H3 holds) and stay 2.7\% behind MPC (H2 fails by a small but
+systematic margin). In the unstable loop, the small-gain condition cannot
+guarantee any controller under the uncertainty considered, and the constrained
+agents, stable in practice, trail MPC and the adaptive regulator. Future work is
+to give that loop a guarantee based on structured uncertainty in gain and pole,
+to impose $T_o(1)=1$ in its parameterization, and to include actuator saturation
+in the guarantee. Code, plant sets and results needed to reproduce every table
+and figure are available at
+\url{https://github.com/gzieballe/rl-gppi-stability-constrained-tuning}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{referencias}
+
+\end{document}

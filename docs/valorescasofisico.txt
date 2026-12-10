@@ -1,0 +1,178 @@
+Valores del caso aplicado: caldera (acordados 2026-10-08)
+=============================================================
+
+QUE ES ESTO
+-------------
+Numeros fisicos propuestos para instanciar el modelo abstracto del paper
+(Go(z) = K/(z-rho)*z^-N) en dos lazos tipicos de una caldera:
+  - Lazo 1: temperatura de llama/hogar -> caso ESTABLE (|rho|<1)
+  - Lazo 2: presion interna del domo   -> caso INESTABLE (|rho|>1)
+
+Los dos lazos se presentan como DOS INSTANCIAS INDEPENDIENTES del mismo
+marco teorico (una misma caldera, dos lazos tipicos), NO como una
+simulacion acoplada de la planta completa. Esto hay que decirlo
+explicitamente al exponer, para no sobre-reclamar.
+
+Son estimaciones de orden de magnitud de ingenieria general, NO vienen de
+una referencia especifica de calderas. Si Guillermo consigue numeros mas
+precisos con su profesor guia, basta con cambiar los valores fisicos de
+este archivo y recalcular con la receta de abajo -- el resto del pipeline
+(conjunto admisible, Monte Carlo, entrenamiento de agentes) no depende de
+como se obtuvieron estos numeros, solo de K/rho/N/sigma resultantes.
+
+LA RECETA (conversion fisica -> parametros del modelo discreto)
+--------------------------------------------------------------------
+A partir de periodo de muestreo Ts, constante de tiempo fisica tau,
+retardo fisico L y ganancia fisica en estado estacionario Kc:
+
+    rho = exp(-Ts / tau)
+    K   = Kc * (1 - rho)
+    N   = round(L / Ts)
+
+(Discretizacion ZOH estandar de un sistema de primer orden continuo, p.ej.
+Astrom & Wittenmark, "Computer-Controlled Systems".)
+
+Para el lazo inestable, rho no se deriva de un tau fisico: ver nota mas
+abajo.
+
+------------------------------------------------------------------------
+LAZO 1 -- TEMPERATURA DE LLAMA/HOGAR (caso ESTABLE)
+------------------------------------------------------------------------
+Entrada u: % apertura de la valvula de combustible (0-100)
+Salida y:  temperatura del hogar/camara de combustion (grados C)
+
+  Ts  = 1 s      (muestreo rapido, tipico de un lazo de combustion)
+  tau = 20 s     (constante de tiempo de la camara de combustion)
+  L   = 6 s      (mezcla combustible-aire + propagacion de llama + sensor)
+  Kc  = 3 C/%    (~300 C de rango entre fuego minimo y maximo)
+
+  => rho = exp(-1/20)        ~= 0.951
+  => N   = round(6/1)        =  6
+  => K   = 3 * (1 - 0.951)   ~= 0.146
+
+Incertidumbre (historia fisica):
+  sigma_K   ~ 10-15% de K   (variacion de poder calorifico del
+                              combustible / eficiencia de combustion)
+  sigma_rho ~ 10% de tau    (variacion de carga termica)
+  sigma_N   ~ 1-2 muestras  (variabilidad del retardo de combustion)
+
+[RESPALDO BIBLIOGRAFICO agregado 2026-10-19, a pedido de Guillermo, tras
+busqueda dirigida -- ver BITACORA.md seccion 9 para el detalle completo con
+todas las fuentes revisadas, incluidas las que NO sirvieron.]
+
+tau=20s y L=6s NO estan sueltos: coinciden en orden de magnitud con lazos
+de temperatura de combustion sensados de forma rapida (termopozo + valvula
+en calderas: 2-3s de retardo + 30s de constante de tiempo, Taft, Sorge &
+Willis 2011, POWER magazine) -- la familia de numeros que corresponde a
+este caso. La literatura de control de procesos tambien tabula con mucha
+frecuencia una familia DISTINTA, mas lenta en 1-2 ordenes de magnitud (la
+temperatura de SALIDA de un fired heater calentando una corriente de
+proceso, dominada por la masa termica metalica/del fluido: decenas de
+segundos a minutos de retardo, minutos de constante de tiempo -- King,
+"Practical Process Control Part 18: Fired Heaters", The Chemical Engineer,
+IChemE). La justificacion natural de por que usamos la familia rapida: lo
+que modelamos es la temperatura del gas/llama en la camara de combustion
+misma, sensada cerca del quemador -- no la temperatura de salida de un
+fluido de proceso calentado por el horno. Esta distincion conviene dejarla
+explicita en el paper (ya se agrego, ver MANUSCRITOACTUAL.tex sec:applied)
+para que un revisor que tenga en mente el ejemplo clasico de "fired
+heater" (minutos) no lea nuestros segundos como un error.
+
+sigma_K (10-15%) tambien tiene respaldo: documentos tecnicos de
+instrumentacion de gas natural (Honeywell/Elster, GasLab Q2 -- Industrial
+Applications) reportan variaciones de poder calorifico del orden de +-10%
+en gasoductos alimentados por fuentes de formacion compacta ("tight
+formation"/shale), bastante mas rapidas y grandes que la variabilidad
+tradicional dentro de un mismo gasoducto estable (~1-2%, segun datos de
+una distribuidora de gas natural). El rango 10-15% elegido cae justo en
+esa familia de variacion "entre fuentes", no en la variacion fina dentro
+de un suministro ya estabilizado.
+
+sigma_rho (10% de tau) y sigma_N (1-2 muestras) SIGUEN sin una fuente
+bibliografica que los confirme o los contradiga -- se mantienen como
+estimacion de ingenieria, igual que antes. Tampoco se encontro ningun
+valor publicado de Kc (ganancia C/%) comparable al nuestro: es
+inherentemente especifico del rango de cada instrumento/planta, no hay un
+"tipico" publicado.
+
+------------------------------------------------------------------------
+LAZO 2 -- PRESION INTERNA DEL DOMO (caso INESTABLE)
+------------------------------------------------------------------------
+Entrada u: % apertura de la valvula de combustible (relativo a la demanda
+           de vapor aguas abajo)
+Salida y:  presion del domo (bar)
+
+NOTA IMPORTANTE (decir esto explicitamente al exponer, no esconderlo):
+el balance de energia de una caldera da, en el limite ideal, un
+INTEGRADOR PURO (rho=1 exacto), no un rho>1 genuino. La teoria del paper
+exige |rho|>1 estricto (varias formulas dividen por (1-rho), indefinida en
+rho=1). Por eso aqui se ELIGE rho levemente por sobre 1 a proposito, como
+aproximacion conservadora del comportamiento integrador -- no como una
+derivacion de primeros principios. Es consistente con que el propio
+manuscrito ya usa rho=-1.05 para explorar el regimen "apenas inestable".
+
+[VERIFICADO 2026-10-15, ver BITACORA.md seccion 9 (resolverconprofesor.txt
+se fusiono ahi y ya no existe como archivo aparte)] Se buscó
+en la literatura si existe un punto de operación con inestabilidad genuina
+(|rho|>1 real, no solo integrador) en el modelo de referencia del campo para
+dinámica de domo-caldera: Åström & Bell (2000), "Drum-boiler dynamics",
+Automatica 36, 363-378. Según Lu, Rees & Donaldson (2005, IFAC, que aplican
+y citan el modelo A-B con sus ecuaciones completas), el balance de masa/
+energía del domo se reduce a un submodelo de SEGUNDO ORDEN que "quite
+accurately represents the pressure dynamics", descrito explícitamente como
+"easy to control... not strongly influenced by water performance" -- no se
+reporta ningún punto de operación con polo de presión genuinamente inestable.
+La dificultad de controlar presión que sí reportan en plantas grandes viene
+de retardos lentos del sistema de combustible (auxiliares), no de un polo de
+planta inestable. CONCLUSIÓN: rho=1.05 se mantiene como elección deliberada
+y conservadora -- pero ahora respaldada por el modelo de referencia del
+campo, no como una suposición sin verificar. No hace falta seguir buscando
+un "rho real" mayor a 1: la evidencia indica que no existe para este
+subsistema.
+
+  Ts  = 5 s       (lazo mas lento que el de llama, consistente con la
+                    separacion de escalas rapido/lento de un control en
+                    cascada)
+  rho = 1.05      (ELEGIDO, no derivado de un tau. Da un tiempo de
+                    "duplicacion" del desvio de presion de ~100 s: si nadie
+                    corrige, la desviacion se multiplica por e cada ~100 s
+                    -- el operador tiene minutos, no segundos, para
+                    reaccionar, lo cual es fisicamente creible)
+  L   = 20 s      (inercia termica del inventario de agua/vapor + sensor
+                    de presion)
+  K   = a calibrar simulando (menos critico que rho/N; se ajusta mirando
+                    la respuesta simulada, igual que Ko=2/Ko=3 en los
+                    benchmarks del propio manuscrito tampoco vienen de una
+                    derivacion fisica)
+
+  => N = round(20/5) = 4
+
+Incertidumbre (historia fisica):
+  sigma_K   ~ 15-20% de K   (variacion de demanda de vapor aguas abajo)
+  sigma_rho ~ PEQUENA, ver advertencia numerica abajo
+  sigma_N   ~ 1 muestra     (variabilidad del retardo de combustion)
+
+ADVERTENCIA NUMERICA para sigma_rho del lazo 2:
+Si 3*sigma_rho empuja a rho por debajo de 1, esa realizacion deja de ser
+inestable (no es necesariamente un error, pero complica la narrativa), y
+ademas dG_budget() en rl_gppi_corrected.py divide por (1 - rho - drho) --
+si ese denominador se acerca a cero, el numero se dispara. Con rho=1.05
+conviene sigma_rho <= 0.01 para que rho - 3*sigma_rho se quede comodo por
+sobre 1.02.
+
+------------------------------------------------------------------------
+QUE TAN CARO ES CAMBIAR ESTOS NUMEROS DESPUES
+------------------------------------------------------------------------
+Barato: son valores de entrada a la receta de arriba. Si cambian tau, L,
+Kc o las fracciones de incertidumbre, se recalculan rho/K/N/sigma con las
+mismas formulas y se vuelve a correr el pipeline existente (conjunto
+admisible, Monte Carlo, agentes) -- sin tocar la estructura del codigo.
+Lo unico que toma tiempo es la re-ejecucion de los experimentos (minutos),
+no la reescritura.
+
+Caro de verdad seria SOLO si cambia la estructura del modelo (por ejemplo,
+si se concluye que algun lazo necesita dinamica de segundo orden o un
+efecto no lineal relevante, tipo "shrink and swell" del nivel de domo) --
+eso ya no es ajustar un parametro, es cambiar de familia de modelo, y
+ahi si habria que replantear. Mientras se mantenga la forma
+K/(z-rho)*z^-N, no hay riesgo.
